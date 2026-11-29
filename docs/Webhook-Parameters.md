@@ -5,6 +5,8 @@ Usage of webhook:
         path to the HTTPS certificate pem file (default "cert.pem")
   -cipher-suites string
         comma-separated list of supported TLS cipher suites
+  -command-timeout duration
+        maximum duration a hook command may run before being killed; 0 disables the timeout (default 30m0s)
   -debug
         show debug output
   -header value

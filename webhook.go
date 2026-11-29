@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"flag"
@@ -26,6 +27,18 @@ import (
 
 const (
 	version = "2.8.3"
+)
+
+const (
+	// defaultCommandTimeout is deliberately generous so that hooks which
+	// normally take several minutes are not interrupted.
+	defaultCommandTimeout = 30 * time.Minute
+
+	// commandWaitDelay bounds how long Wait will keep reading output after the
+	// command has exited or its context has been canceled. This prevents a
+	// background child that inherited stdout/stderr from keeping the hook
+	// goroutine alive forever.
+	commandWaitDelay = time.Second
 )
 
 var (
@@ -63,6 +76,10 @@ var (
 	setGID  = 0
 	socket  = ""
 	addr    = ""
+
+	commandTimeout = defaultCommandTimeout
+
+	createTempFile = ioutil.TempFile
 )
 
 func matchLoadedHook(id string) *hook.Hook {
@@ -87,6 +104,7 @@ func lenLoadedHooks() int {
 func main() {
 	flag.Var(&hooksFiles, "hooks", "path to the json file containing defined hooks the webhook should serve, use multiple times to load from different files")
 	flag.Var(&responseHeaders, "header", "response header to return, specified in format name=value, use multiple times to set multiple headers")
+	flag.DurationVar(&commandTimeout, "command-timeout", commandTimeout, "maximum duration a hook command may run before being killed; 0 disables the timeout")
 
 	// register platform-specific flags
 	platformFlags()
@@ -586,10 +604,7 @@ func handleHook(h *hook.Hook, r *hook.Request) (string, error) {
 		return "", err
 	}
 
-	cmd := exec.Command(cmdPath)
-	cmd.Dir = h.CommandWorkingDirectory
-
-	cmd.Args, errors = h.ExtractCommandArguments(r)
+	args, errors := h.ExtractCommandArguments(r)
 	for _, err := range errors {
 		log.Printf("[%s] error extracting command arguments: %s\n", r.ID, err)
 	}
@@ -607,46 +622,76 @@ func handleHook(h *hook.Hook, r *hook.Request) (string, error) {
 		log.Printf("[%s] error extracting command arguments for file: %s\n", r.ID, err)
 	}
 
+	var tempFiles []string
+	removeTempFile := func(name string) {
+		log.Printf("[%s] removing file %s\n", r.ID, name)
+		if err := os.Remove(name); err != nil {
+			log.Printf("[%s] error removing file %s [%s]", r.ID, name, err)
+		}
+	}
+	// Keep temporary files for as long as the command needs them, but make
+	// their removal part of this function's lifecycle. This also covers
+	// commands that fail to start, exit unsuccessfully, or are killed when the
+	// command timeout expires.
+	defer func() {
+		for _, name := range tempFiles {
+			removeTempFile(name)
+		}
+	}()
+
 	for i := range files {
-		tmpfile, err := ioutil.TempFile(h.CommandWorkingDirectory, files[i].EnvName)
+		tmpfile, err := createTempFile(h.CommandWorkingDirectory, files[i].EnvName)
 		if err != nil {
 			log.Printf("[%s] error creating temp file [%s]", r.ID, err)
 			continue
 		}
-		log.Printf("[%s] writing env %s file %s", r.ID, files[i].EnvName, tmpfile.Name())
+		name := tmpfile.Name()
+		log.Printf("[%s] writing env %s file %s", r.ID, files[i].EnvName, name)
 		if _, err := tmpfile.Write(files[i].Data); err != nil {
-			log.Printf("[%s] error writing file %s [%s]", r.ID, tmpfile.Name(), err)
+			log.Printf("[%s] error writing file %s [%s]", r.ID, name, err)
+			if closeErr := tmpfile.Close(); closeErr != nil {
+				log.Printf("[%s] error closing file %s [%s]", r.ID, name, closeErr)
+			}
+			removeTempFile(name)
 			continue
 		}
 		if err := tmpfile.Close(); err != nil {
-			log.Printf("[%s] error closing file %s [%s]", r.ID, tmpfile.Name(), err)
+			log.Printf("[%s] error closing file %s [%s]", r.ID, name, err)
+			removeTempFile(name)
 			continue
 		}
 
 		files[i].File = tmpfile
-		envs = append(envs, files[i].EnvName+"="+tmpfile.Name())
+		tempFiles = append(tempFiles, name)
+		envs = append(envs, files[i].EnvName+"="+name)
 	}
 
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if commandTimeout > 0 {
+		ctx, cancel = context.WithTimeout(context.Background(), commandTimeout)
+		defer cancel()
+	} else {
+		ctx = context.Background()
+	}
+
+	cmd := exec.CommandContext(ctx, cmdPath)
+	cmd.Dir = h.CommandWorkingDirectory
+	cmd.Args = args
 	cmd.Env = append(os.Environ(), envs...)
+	cmd.WaitDelay = commandWaitDelay
 
 	log.Printf("[%s] executing %s (%s) with arguments %q and environment %s using %s as cwd\n", r.ID, h.ExecuteCommand, cmd.Path, cmd.Args, envs, cmd.Dir)
 
 	out, err := cmd.CombinedOutput()
+	if err != nil && ctx.Err() == context.DeadlineExceeded {
+		err = fmt.Errorf("command timed out after %s: %w", commandTimeout, context.DeadlineExceeded)
+	}
 
 	log.Printf("[%s] command output: %s\n", r.ID, out)
 
 	if err != nil {
 		log.Printf("[%s] error occurred: %+v\n", r.ID, err)
-	}
-
-	for i := range files {
-		if files[i].File != nil {
-			log.Printf("[%s] removing file %s\n", r.ID, files[i].File.Name())
-			err := os.Remove(files[i].File.Name())
-			if err != nil {
-				log.Printf("[%s] error removing file %s [%s]", r.ID, files[i].File.Name(), err)
-			}
-		}
 	}
 
 	log.Printf("[%s] finished handling %s\n", r.ID, h.ID)

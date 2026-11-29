@@ -68,6 +68,115 @@ func TestStaticParams(t *testing.T) {
 	}
 }
 
+func TestHandleHookTempFileWriteFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Skipping on Windows")
+	}
+
+	truePath, err := exec.LookPath("true")
+	if err != nil {
+		t.Skipf("true command not available: %v", err)
+	}
+
+	origCreateTempFile := createTempFile
+	defer func() { createTempFile = origCreateTempFile }()
+
+	var tempName string
+	createTempFile = func(dir, pattern string) (*os.File, error) {
+		file, err := ioutil.TempFile(dir, pattern)
+		if err != nil {
+			return nil, err
+		}
+
+		tempName = file.Name()
+		if err := file.Close(); err != nil {
+			return nil, err
+		}
+
+		// Return a closed file so the write in handleHook fails
+		// deterministically, regardless of filesystem permissions.
+		return file, nil
+	}
+
+	h := &hook.Hook{
+		ID:                      "temp-file-write-failure",
+		ExecuteCommand:          truePath,
+		CommandWorkingDirectory: t.TempDir(),
+		PassFileToCommand: []hook.Argument{
+			{Source: "string", Name: "payload", EnvName: "HOOK_PAYLOAD"},
+		},
+	}
+
+	_, err = handleHook(h, &hook.Request{ID: "test"})
+	if err != nil {
+		t.Fatalf("handleHook returned an unexpected error: %v", err)
+	}
+
+	if tempName == "" {
+		t.Fatal("temporary file was not created")
+	}
+	if _, err := os.Stat(tempName); !os.IsNotExist(err) {
+		t.Fatalf("temporary file was not removed after write failure: %v", err)
+	}
+}
+
+func TestHandleHookCommandTimeoutCleansUpTempFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Skipping on Windows")
+	}
+
+	sleepPath, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skipf("sleep command not available: %v", err)
+	}
+
+	origCreateTempFile := createTempFile
+	defer func() { createTempFile = origCreateTempFile }()
+
+	var tempName string
+	createTempFile = func(dir, pattern string) (*os.File, error) {
+		file, err := ioutil.TempFile(dir, pattern)
+		if err != nil {
+			return nil, err
+		}
+		tempName = file.Name()
+		return file, nil
+	}
+
+	origCommandTimeout := commandTimeout
+	commandTimeout = 100 * time.Millisecond
+	defer func() { commandTimeout = origCommandTimeout }()
+
+	h := &hook.Hook{
+		ID:                      "temp-file-timeout",
+		ExecuteCommand:          sleepPath,
+		CommandWorkingDirectory: t.TempDir(),
+		PassArgumentsToCommand: []hook.Argument{
+			{Source: "string", Name: "5"},
+		},
+		PassFileToCommand: []hook.Argument{
+			{Source: "string", Name: "payload", EnvName: "HOOK_PAYLOAD"},
+		},
+	}
+
+	start := time.Now()
+	_, err = handleHook(h, &hook.Request{ID: "test"})
+	elapsed := time.Since(start)
+
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected a timeout error, got %v", err)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("timed-out command took too long to stop: %s", elapsed)
+	}
+	if tempName == "" {
+		t.Fatal("temporary file was not created")
+	}
+	if _, err := os.Stat(tempName); !os.IsNotExist(err) {
+		t.Fatalf("temporary file was not removed after command timeout: %v", err)
+	}
+}
+
 func TestWebhook(t *testing.T) {
 	hookecho, cleanupHookecho := buildHookecho(t)
 	defer cleanupHookecho()
