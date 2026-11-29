@@ -711,10 +711,11 @@ func (h *Hook) ExtractCommandArgumentsForFile(r *Request) ([]FileParameter, []er
 			continue
 		}
 
-		if h.PassFileToCommand[i].EnvName == "" {
+		envName := h.PassFileToCommand[i].EnvName
+		if envName == "" {
 			// if no environment-variable name is set, fall-back on the name
-			log.Printf("no ENVVAR name specified, falling back to [%s]", EnvNamespace+strings.ToUpper(h.PassFileToCommand[i].Name))
-			h.PassFileToCommand[i].EnvName = EnvNamespace + strings.ToUpper(h.PassFileToCommand[i].Name)
+			envName = EnvNamespace + strings.ToUpper(h.PassFileToCommand[i].Name)
+			log.Printf("no ENVVAR name specified, falling back to [%s]", envName)
 		}
 
 		var fileContent []byte
@@ -728,7 +729,7 @@ func (h *Hook) ExtractCommandArgumentsForFile(r *Request) ([]FileParameter, []er
 			fileContent = []byte(arg)
 		}
 
-		args = append(args, FileParameter{EnvName: h.PassFileToCommand[i].EnvName, Data: fileContent})
+		args = append(args, FileParameter{EnvName: envName, Data: fileContent})
 	}
 
 	if len(errors) > 0 {
