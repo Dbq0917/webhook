@@ -417,15 +417,12 @@ func hookHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		for k, v := range r.MultipartForm.Value {
+		for k := range r.MultipartForm.Value {
 			log.Printf("[%s] found multipart form value %q", req.ID, k)
+		}
 
-			if req.Payload == nil {
-				req.Payload = make(map[string]interface{})
-			}
-
-			// TODO(moorereason): support duplicate, named values
-			req.Payload[k] = v[0]
+		if len(r.MultipartForm.Value) > 0 {
+			req.Payload = mergeValueMaps(req.Payload, hook.ValuesToMap(r.MultipartForm.Value))
 		}
 
 		for k, v := range r.MultipartForm.File {
@@ -438,9 +435,9 @@ func hookHandler(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 
-			// TODO(moorereason): we need to support multiple parts
-			// with the same name instead of just processing the first
-			// one. Will need #215 resolved first.
+			// TODO: support multiple file parts with the same name
+			// instead of only processing the first one. Repeated
+			// non-file form values are already preserved above.
 
 			// MIME encoding can contain duplicate headers, so check them
 			// all.
@@ -780,6 +777,22 @@ func valuesToMap(values map[string][]string) map[string]interface{} {
 	}
 
 	return ret
+}
+
+// mergeValueMaps merges src into dst, creating dst when it is nil. Existing
+// keys in dst are preserved.
+func mergeValueMaps(dst, src map[string]interface{}) map[string]interface{} {
+	if dst == nil {
+		return src
+	}
+
+	for key, value := range src {
+		if _, exists := dst[key]; !exists {
+			dst[key] = value
+		}
+	}
+
+	return dst
 }
 
 // makeRoutePattern builds a pattern matching URL for the mux.

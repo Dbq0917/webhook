@@ -250,8 +250,15 @@ func CheckScalrSignature(r *Request, signingKey string, checkDate bool) (bool, e
 		return false, errors.New("signature validation signing key can not be empty")
 	}
 
-	providedSignature := r.Headers["X-Signature"].(string)
-	dateHeader := r.Headers["Date"].(string)
+	providedSignature, ok := firstString(r.Headers["X-Signature"])
+	if !ok {
+		return false, errors.New("invalid X-Signature header")
+	}
+
+	dateHeader, ok := firstString(r.Headers["Date"])
+	if !ok {
+		return false, errors.New("invalid Date header")
+	}
 	mac := hmac.New(sha1.New, []byte(signingKey))
 	mac.Write(r.Body)
 	mac.Write([]byte(dateHeader))
@@ -276,6 +283,23 @@ func CheckScalrSignature(r *Request, signingKey string, checkDate bool) (bool, e
 		return false, &SignatureError{Signature: "outdated"}
 	}
 	return true, nil
+}
+
+// firstString returns the string held by value or, when value holds repeated
+// parameters, the first one. Non-string values are reported as missing.
+func firstString(value interface{}) (string, bool) {
+	switch v := value.(type) {
+	case string:
+		return v, true
+	case []interface{}:
+		if len(v) > 0 {
+			if s, ok := v[0].(string); ok {
+				return s, true
+			}
+		}
+	}
+
+	return "", false
 }
 
 // CheckIPWhitelist makes sure the provided remote address (of the form IP:port) falls within the provided IP range
@@ -507,6 +531,70 @@ func (ha *Argument) Get(r *Request) (string, error) {
 	}
 
 	return "", errors.New("no source for value retrieval")
+}
+
+// GetAll returns every value for the Argument's key name based on the
+// Argument's source. Repeated headers, query parameters and form fields are
+// all returned in order. Single values are returned as a one element slice.
+// Sources that are not keyed maps (for example raw-request-body) fall back to
+// Get.
+func (ha *Argument) GetAll(r *Request) ([]string, error) {
+	var source *map[string]interface{}
+	key := ha.Name
+
+	switch ha.Source {
+	case SourceHeader:
+		source = &r.Headers
+		key = textproto.CanonicalMIMEHeaderKey(ha.Name)
+
+	case SourceQuery, SourceQueryAlias:
+		source = &r.Query
+
+	case SourcePayload:
+		source = &r.Payload
+
+	default:
+		value, err := ha.Get(r)
+		if err != nil {
+			return nil, err
+		}
+
+		return []string{value}, nil
+	}
+
+	pValue, err := GetParameter(key, *source)
+	if err != nil {
+		return nil, err
+	}
+
+	switch v := pValue.(type) {
+	case []interface{}:
+		values := make([]string, 0, len(v))
+
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				values = append(values, s)
+				continue
+			}
+
+			data, err := json.Marshal(item)
+			if err != nil {
+				return nil, err
+			}
+
+			values = append(values, string(data))
+		}
+
+		return values, nil
+
+	default:
+		value, err := ExtractParameterAsString(key, *source)
+		if err != nil {
+			return nil, err
+		}
+
+		return []string{value}, nil
+	}
 }
 
 // Header is a structure containing header name and it's value
@@ -921,6 +1009,10 @@ func (r MatchRule) Evaluate(req *Request) (bool, error) {
 		return CheckScalrSignature(req, r.Secret, true)
 	}
 
+	if r.isPayloadSignatureRule() {
+		return r.evaluatePayloadSignature(req)
+	}
+
 	arg, err := r.Parameter.Get(req)
 	if err == nil {
 		switch r.Type {
@@ -928,27 +1020,64 @@ func (r MatchRule) Evaluate(req *Request) (bool, error) {
 			return compare(arg, r.Value), nil
 		case MatchRegex:
 			return regexp.MatchString(r.Regex, arg)
-		case MatchHashSHA1:
-			log.Print(`warn: use of deprecated option payload-hash-sha1; use payload-hmac-sha1 instead`)
-			fallthrough
-		case MatchHMACSHA1:
-			_, err := CheckPayloadSignature(req.Body, r.Secret, arg)
-			return err == nil, err
-		case MatchHashSHA256:
-			log.Print(`warn: use of deprecated option payload-hash-sha256: use payload-hmac-sha256 instead`)
-			fallthrough
-		case MatchHMACSHA256:
-			_, err := CheckPayloadSignature256(req.Body, r.Secret, arg)
-			return err == nil, err
-		case MatchHashSHA512:
-			log.Print(`warn: use of deprecated option payload-hash-sha512: use payload-hmac-sha512 instead`)
-			fallthrough
-		case MatchHMACSHA512:
-			_, err := CheckPayloadSignature512(req.Body, r.Secret, arg)
-			return err == nil, err
 		}
 	}
 	return false, err
+}
+
+// isPayloadSignatureRule reports whether the rule verifies a signature or
+// hash of the raw request body.
+func (r MatchRule) isPayloadSignatureRule() bool {
+	switch r.Type {
+	case MatchHashSHA1, MatchHMACSHA1,
+		MatchHashSHA256, MatchHMACSHA256,
+		MatchHashSHA512, MatchHMACSHA512:
+		return true
+	}
+
+	return false
+}
+
+// evaluatePayloadSignature checks the body signature against every value
+// supplied for the rule parameter. Repeated signature headers (or query or
+// form fields) are all considered; a single valid signature satisfies the
+// rule.
+func (r MatchRule) evaluatePayloadSignature(req *Request) (bool, error) {
+	values, err := r.Parameter.GetAll(req)
+	if err != nil {
+		return false, err
+	}
+
+	check := CheckPayloadSignature
+
+	switch r.Type {
+	case MatchHashSHA1:
+		log.Print(`warn: use of deprecated option payload-hash-sha1; use payload-hmac-sha1 instead`)
+	case MatchHMACSHA1:
+	case MatchHashSHA256:
+		log.Print(`warn: use of deprecated option payload-hash-sha256: use payload-hmac-sha256 instead`)
+		fallthrough
+	case MatchHMACSHA256:
+		check = CheckPayloadSignature256
+	case MatchHashSHA512:
+		log.Print(`warn: use of deprecated option payload-hash-sha512: use payload-hmac-sha512 instead`)
+		fallthrough
+	case MatchHMACSHA512:
+		check = CheckPayloadSignature512
+	}
+
+	var lastErr error
+
+	for _, value := range values {
+		_, err := check(req.Body, r.Secret, value)
+		if err == nil {
+			return true, nil
+		}
+
+		lastErr = err
+	}
+
+	return false, lastErr
 }
 
 // compare is a helper function for constant time string comparisons.

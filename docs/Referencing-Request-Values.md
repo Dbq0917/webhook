@@ -78,6 +78,25 @@ There are four types of request values:
 
     If the payload contains a key with the specified name "commits.0.commit.id", then the value of that key has priority over the dot-notation referencing.
 
+### Repeated parameters
+
+HTTP allows a query string, form body or header to contain the same key more
+than once, for example `?tag=a&tag=b`. Every value is preserved:
+
+- A key sent once keeps resolving to its plain string value, so existing hooks
+  referencing `tag` continue to receive `"a"` exactly as before.
+- A key sent more than once resolves to an array of strings in request order.
+  Use dot-notation indexes to reach the individual values: `tag.0` yields
+  `"a"` and `tag.1` yields `"b"`. Referencing `tag` itself renders the whole
+  array as JSON, for example `["a","b"]`.
+- The same rules apply to repeated headers (for example two `X-Tag` headers),
+  query parameters, and `application/x-www-form-urlencoded` form fields.
+- Signature rules (`payload-hmac-sha1`, `payload-hmac-sha256`,
+  `payload-hmac-sha512` and the deprecated hash variants) accept every value
+  supplied for the signature parameter; the rule passes when any of them
+  matches the body, so repeating a signature header no longer breaks
+  validation.
+
 4. XML Payload
 
     Referencing XML payload parameters is much like the JSON examples above, but XML is more complex.

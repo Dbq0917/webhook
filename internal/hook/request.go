@@ -71,23 +71,11 @@ func (r *Request) ParseJSONPayload() error {
 }
 
 func (r *Request) ParseHeaders(headers map[string][]string) {
-	r.Headers = make(map[string]interface{}, len(headers))
-
-	for k, v := range headers {
-		if len(v) > 0 {
-			r.Headers[k] = v[0]
-		}
-	}
+	r.Headers = valuesToMap(headers)
 }
 
 func (r *Request) ParseQuery(query map[string][]string) {
-	r.Query = make(map[string]interface{}, len(query))
-
-	for k, v := range query {
-		if len(v) > 0 {
-			r.Query[k] = v[0]
-		}
-	}
+	r.Query = valuesToMap(query)
 }
 
 func (r *Request) ParseFormPayload() error {
@@ -96,15 +84,44 @@ func (r *Request) ParseFormPayload() error {
 		return fmt.Errorf("error parsing form payload %+v", err)
 	}
 
-	r.Payload = make(map[string]interface{}, len(fd))
-
-	for k, v := range fd {
-		if len(v) > 0 {
-			r.Payload[k] = v[0]
-		}
-	}
+	r.Payload = valuesToMap(fd)
 
 	return nil
+}
+
+// valuesToMap converts map[string][]string values into the map used by the
+// request representation. A key with a single value is stored as a string so
+// existing hooks keep receiving the same value they always have, while a key
+// with repeated values is stored as a slice preserving every value.
+func valuesToMap(values map[string][]string) map[string]interface{} {
+	result := make(map[string]interface{}, len(values))
+
+	for key, value := range values {
+		if len(value) == 0 {
+			continue
+		}
+
+		if len(value) == 1 {
+			result[key] = value[0]
+			continue
+		}
+
+		multi := make([]interface{}, len(value))
+		for i, v := range value {
+			multi[i] = v
+		}
+
+		result[key] = multi
+	}
+
+	return result
+}
+
+// ValuesToMap exposes the repeated-value aware conversion used by the request
+// parsers so other parsers (for example multipart forms) store values the
+// same way.
+func ValuesToMap(values map[string][]string) map[string]interface{} {
+	return valuesToMap(values)
 }
 
 func (r *Request) ParseXMLPayload() error {

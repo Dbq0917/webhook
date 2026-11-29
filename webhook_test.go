@@ -102,6 +102,9 @@ func TestWebhook(t *testing.T) {
 			waitForServerReady(t, authority, httpClient)
 
 			url := fmt.Sprintf("http://%s/hooks/%s", authority, tt.id)
+			if tt.query != "" {
+				url += "?" + tt.query
+			}
 
 			req, err := http.NewRequest(tt.method, url, ioutil.NopCloser(strings.NewReader(tt.body)))
 			if err != nil {
@@ -110,6 +113,12 @@ func TestWebhook(t *testing.T) {
 
 			for k, v := range tt.headers {
 				req.Header.Add(k, v)
+			}
+
+			for k, values := range tt.multiHeader {
+				for _, v := range values {
+					req.Header.Add(k, v)
+				}
 			}
 
 			var res *http.Response
@@ -354,9 +363,11 @@ type hookHandlerTest struct {
 	body        string
 	bodyIsRE    bool
 
-	respStatus int
-	respBody   string
-	logMatch   string
+	respStatus  int
+	respBody    string
+	logMatch    string
+	query       string
+	multiHeader map[string][]string
 }
 
 var hookHandlerTests = []hookHandlerTest{
@@ -517,6 +528,8 @@ var hookHandlerTests = []hookHandlerTest{
 env: HOOK_head_commit.timestamp=2013-03-12T08:14:29-07:00
 `,
 		``,
+		"",
+		nil,
 	},
 	{
 		"github-multi-sig",
@@ -675,6 +688,8 @@ env: HOOK_head_commit.timestamp=2013-03-12T08:14:29-07:00
 env: HOOK_head_commit.timestamp=2013-03-12T08:14:29-07:00
 `,
 		``,
+		"",
+		nil,
 	},
 	{
 		"github-multi-sig-fail",
@@ -831,6 +846,8 @@ env: HOOK_head_commit.timestamp=2013-03-12T08:14:29-07:00
 		http.StatusInternalServerError,
 		`Error occurred while evaluating hook rules.`,
 		``,
+		"",
+		nil,
 	},
 	{
 		"bitbucket", // bitbucket sends their payload using uriencoded params.
@@ -844,6 +861,8 @@ env: HOOK_head_commit.timestamp=2013-03-12T08:14:29-07:00
 		http.StatusOK,
 		`success`,
 		``,
+		"",
+		nil,
 	},
 	{
 		"gitlab",
@@ -899,6 +918,8 @@ env: HOOK_head_commit.timestamp=2013-03-12T08:14:29-07:00
 		`arg: b6568db1bc1dcd7f8b4d5a946b0b91f9dacd7327 John Smith john@example.com
 `,
 		``,
+		"",
+		nil,
 	},
 	{
 		"xml",
@@ -920,6 +941,8 @@ env: HOOK_head_commit.timestamp=2013-03-12T08:14:29-07:00
 		http.StatusOK,
 		`success`,
 		``,
+		"",
+		nil,
 	},
 	{
 		"txt-raw",
@@ -939,6 +962,8 @@ blah`,
 blah
 blah`,
 		``,
+		"",
+		nil,
 	},
 	{
 		"payload-json-array",
@@ -962,6 +987,8 @@ blah`,
 		http.StatusOK,
 		`success`,
 		``,
+		"",
+		nil,
 	},
 	{
 		"slash-in-hook-id",
@@ -985,6 +1012,8 @@ blah`,
 		http.StatusOK,
 		`success`,
 		``,
+		"",
+		nil,
 	},
 	{
 		"multipart",
@@ -1018,6 +1047,8 @@ binary data
 		http.StatusOK,
 		`success`,
 		``,
+		"",
+		nil,
 	},
 
 	{
@@ -1032,6 +1063,8 @@ binary data
 		http.StatusOK,
 		`success`,
 		``,
+		"",
+		nil,
 	},
 
 	{
@@ -1046,6 +1079,8 @@ binary data
 		http.StatusOK,
 		`Hook rules were not satisfied.`,
 		`parameter node not found`,
+		"",
+		nil,
 	},
 
 	{
@@ -1090,6 +1125,8 @@ binary data
 env: HOOK_head_commit.timestamp=2013-03-12T08:14:29-07:00
 `,
 		``,
+		"",
+		nil,
 	},
 
 	{
@@ -1132,6 +1169,8 @@ env: HOOK_head_commit.timestamp=2013-03-12T08:14:29-07:00
 		`arg: 1481a2de7b2a7d02428ad93446ab166be7793fbb lolwut@noway.biz
 `,
 		``,
+		"",
+		nil,
 	},
 
 	{
@@ -1146,6 +1185,8 @@ env: HOOK_head_commit.timestamp=2013-03-12T08:14:29-07:00
 		http.StatusOK,
 		``,
 		``,
+		"",
+		nil,
 	},
 
 	{
@@ -1161,31 +1202,258 @@ env: HOOK_head_commit.timestamp=2013-03-12T08:14:29-07:00
 		`arg: POST 127.0.0.1:.*
 `,
 		``,
+		"",
+		nil,
 	},
 
 	// test with disallowed global HTTP method
-	{"global disallowed method", "bitbucket", []string{"Post "}, "GET", nil, `{}`, "application/json", false, http.StatusMethodNotAllowed, ``, ``},
+	{
+		"global disallowed method",
+		"bitbucket",
+		[]string{"Post "},
+		"GET",
+		nil,
+		`{}`,
+		"application/json",
+		false,
+		http.StatusMethodNotAllowed,
+		``,
+		``,
+		"",
+		nil,
+	},
 	// test with disallowed HTTP method
-	{"disallowed method", "github", nil, "Get", nil, `{}`, "application/json", false, http.StatusMethodNotAllowed, ``, ``},
+	{
+		"disallowed method",
+		"github",
+		nil,
+		"Get",
+		nil,
+		`{}`,
+		"application/json",
+		false,
+		http.StatusMethodNotAllowed,
+		``,
+		``,
+		"",
+		nil,
+	},
 	// test with custom return code
-	{"empty payload", "github", nil, "POST", nil, "application/json", `{}`, false, http.StatusBadRequest, `Hook rules were not satisfied.`, ``},
+	{
+		"empty payload",
+		"github",
+		nil,
+		"POST",
+		nil,
+		"application/json",
+		`{}`,
+		false,
+		http.StatusBadRequest,
+		`Hook rules were not satisfied.`,
+		``,
+		"",
+		nil,
+	},
 	// test with custom invalid http code, should default to 200 OK
-	{"empty payload", "bitbucket", nil, "POST", nil, "application/json", `{}`, false, http.StatusOK, `Hook rules were not satisfied.`, ``},
+	{
+		"empty payload",
+		"bitbucket",
+		nil,
+		"POST",
+		nil,
+		"application/json",
+		`{}`,
+		false,
+		http.StatusOK,
+		`Hook rules were not satisfied.`,
+		``,
+		"",
+		nil,
+	},
 	// test with no configured http return code, should default to 200 OK
-	{"empty payload", "gitlab", nil, "POST", nil, "application/json", `{}`, false, http.StatusOK, `Hook rules were not satisfied.`, ``},
+	{
+		"empty payload",
+		"gitlab",
+		nil,
+		"POST",
+		nil,
+		"application/json",
+		`{}`,
+		false,
+		http.StatusOK,
+		`Hook rules were not satisfied.`,
+		``,
+		"",
+		nil,
+	},
 
 	// test capturing command output
-	{"don't capture output on success by default", "capture-command-output-on-success-not-by-default", nil, "POST", nil, "application/json", `{}`, false, http.StatusOK, ``, ``},
-	{"capture output on success with flag set", "capture-command-output-on-success-yes-with-flag", nil, "POST", nil, "application/json", `{}`, false, http.StatusOK, `arg: exit=0
-`, ``},
-	{"don't capture output on error by default", "capture-command-output-on-error-not-by-default", nil, "POST", nil, "application/json", `{}`, false, http.StatusInternalServerError, `Error occurred while executing the hook's command. Please check your logs for more details.`, ``},
-	{"capture output on error with extra flag set", "capture-command-output-on-error-yes-with-extra-flag", nil, "POST", nil, "application/json", `{}`, false, http.StatusInternalServerError, `arg: exit=1
-`, ``},
+	{
+		"don't capture output on success by default",
+		"capture-command-output-on-success-not-by-default",
+		nil,
+		"POST",
+		nil,
+		"application/json",
+		`{}`,
+		false,
+		http.StatusOK,
+		``,
+		``,
+		"",
+		nil,
+	},
+	{
+		"capture output on success with flag set",
+		"capture-command-output-on-success-yes-with-flag",
+		nil,
+		"POST",
+		nil,
+		"application/json",
+		`{}`,
+		false,
+		http.StatusOK,
+		`arg: exit=0
+`,
+		``,
+		"",
+		nil,
+	},
+	{
+		"don't capture output on error by default",
+		"capture-command-output-on-error-not-by-default",
+		nil,
+		"POST",
+		nil,
+		"application/json",
+		`{}`,
+		false,
+		http.StatusInternalServerError,
+		`Error occurred while executing the hook's command. Please check your logs for more details.`,
+		``,
+		"",
+		nil,
+	},
+	{
+		"capture output on error with extra flag set",
+		"capture-command-output-on-error-yes-with-extra-flag",
+		nil,
+		"POST",
+		nil,
+		"application/json",
+		`{}`,
+		false,
+		http.StatusInternalServerError,
+		`arg: exit=1
+`,
+		``,
+		"",
+		nil,
+	},
 
 	// Check logs
-	{"static params should pass", "static-params-ok", nil, "POST", nil, "application/json", `{}`, false, http.StatusOK, "arg: passed\n", `(?s)command output: arg: passed`},
-	{"command with space logs warning", "warn-on-space", nil, "POST", nil, "application/json", `{}`, false, http.StatusInternalServerError, "Error occurred while executing the hook's command. Please check your logs for more details.", `(?s)error in exec:.*use 'pass[-]arguments[-]to[-]command' to specify args`},
-	{"unsupported content type error", "github", nil, "POST", map[string]string{"Content-Type": "nonexistent/format"}, "application/json", `{}`, false, http.StatusBadRequest, `Hook rules were not satisfied.`, `(?s)error parsing body payload due to unsupported content type header:`},
+	{
+		"static params should pass",
+		"static-params-ok",
+		nil,
+		"POST",
+		nil,
+		"application/json",
+		`{}`,
+		false,
+		http.StatusOK,
+		"arg: passed\n",
+		`(?s)command output: arg: passed`,
+		"",
+		nil,
+	},
+	{
+		"command with space logs warning",
+		"warn-on-space",
+		nil,
+		"POST",
+		nil,
+		"application/json",
+		`{}`,
+		false,
+		http.StatusInternalServerError,
+		"Error occurred while executing the hook's command. Please check your logs for more details.",
+		`(?s)error in exec:.*use 'pass[-]arguments[-]to[-]command' to specify args`,
+		"",
+		nil,
+	},
+	{
+		"unsupported content type error",
+		"github",
+		nil,
+		"POST",
+		map[string]string{"Content-Type": "nonexistent/format"},
+		"application/json",
+		`{}`,
+		false,
+		http.StatusBadRequest,
+		`Hook rules were not satisfied.`,
+		`(?s)error parsing body payload due to unsupported content type header:`,
+		"",
+		nil,
+	},
+
+	// Repeated query parameters and headers must all be retained while single
+	// values keep resolving to their plain string through the legacy paths.
+	{
+		"repeated query and header values",
+		"repeated-query-header",
+		nil,
+		"POST",
+		map[string]string{},
+		"application/json",
+		`{}`,
+		false,
+		http.StatusOK,
+		`arg: \["a","b"\] a b a
+env: HOOK_SINGLE=q1
+`,
+		``,
+		"tag=a&tag=b&single=q1",
+		map[string][]string{"X-Tag": {"a", "b"}},
+	},
+
+	// Repeated form fields must all reach the command instead of only the
+	// first one silently winning.
+	{
+		"repeated form values",
+		"repeated-form",
+		nil,
+		"POST",
+		nil,
+		"application/x-www-form-urlencoded",
+		`tag=a&tag=b&single=f1`,
+		false,
+		http.StatusOK,
+		`arg: \["a","b"\] a b f1
+`,
+		``,
+		"",
+		nil,
+	},
+
+	// A signature must still validate when the signature header is repeated
+	// and one of the values matches the body signature.
+	{
+		"repeated signature header",
+		"repeated-signature",
+		nil,
+		"POST",
+		map[string]string{},
+		"application/json",
+		`{}`,
+		false,
+		http.StatusOK,
+		``,
+		``,
+		"",
+		map[string][]string{"X-Hub-Signature": {"deadbeef", "4e49cdc017a0f9c4bac2b0f581d3067b6503c423"}},
+	},
 }
 
 // buffer provides a concurrency-safe bytes.Buffer to tests above.

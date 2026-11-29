@@ -314,3 +314,67 @@
           name: X-Hub-Signature
         secret: mysecret
         type: payload-hmac-sha1
+
+- id: repeated-query-header
+  http-methods:
+  - "POST"
+  include-command-output-in-response: true
+  execute-command: '{{ .Hookecho }}'
+  command-working-directory: /
+  pass-environment-to-command:
+  - source: url
+    name: single
+    envname: HOOK_SINGLE
+  pass-arguments-to-command:
+  - source: url
+    name: tag
+  - source: url
+    name: tag.0
+  - source: url
+    name: tag.1
+  - source: header
+    name: X-Tag.0
+  trigger-rule:
+    match:
+      type: value
+      value: "b"
+      parameter:
+        source: header
+        name: X-Tag.1
+
+- id: repeated-form
+  http-methods:
+  - "POST"
+  include-command-output-in-response: true
+  execute-command: '{{ .Hookecho }}'
+  command-working-directory: /
+  pass-arguments-to-command:
+  - source: payload
+    name: tag
+  - source: payload
+    name: tag.0
+  - source: payload
+    name: tag.1
+  - source: payload
+    name: single
+  trigger-rule:
+    match:
+      type: value
+      value: "a"
+      parameter:
+        source: payload
+        name: tag.0
+
+- id: repeated-signature
+  http-methods:
+  - "POST"
+  include-command-output-in-response: true
+  execute-command: '{{ .Hookecho }}'
+  command-working-directory: /
+  trigger-rule:
+    match:
+      parameter:
+        source: header
+        name: X-Hub-Signature
+      secret: mysecret
+      type: payload-hmac-sha1

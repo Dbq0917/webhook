@@ -554,5 +554,111 @@
         }
       ]
     }
+  },
+  {
+    "id": "repeated-query-header",
+    "execute-command": "{{ .Hookecho }}",
+    "command-working-directory": "/",
+    "http-methods": ["POST"],
+    "include-command-output-in-response": true,
+    "pass-environment-to-command":
+    [
+      {
+        "source": "url",
+        "name": "single",
+        "envname": "HOOK_SINGLE"
+      }
+    ],
+    "pass-arguments-to-command":
+    [
+      {
+        "source": "url",
+        "name": "tag"
+      },
+      {
+        "source": "url",
+        "name": "tag.0"
+      },
+      {
+        "source": "url",
+        "name": "tag.1"
+      },
+      {
+        "source": "header",
+        "name": "X-Tag.0"
+      }
+    ],
+    "trigger-rule":
+    {
+      "match":
+      {
+        "type": "value",
+        "value": "b",
+        "parameter":
+        {
+          "source": "header",
+          "name": "X-Tag.1"
+        }
+      }
+    }
+  },
+  {
+    "id": "repeated-form",
+    "execute-command": "{{ .Hookecho }}",
+    "command-working-directory": "/",
+    "http-methods": ["POST"],
+    "include-command-output-in-response": true,
+    "pass-arguments-to-command":
+    [
+      {
+        "source": "payload",
+        "name": "tag"
+      },
+      {
+        "source": "payload",
+        "name": "tag.0"
+      },
+      {
+        "source": "payload",
+        "name": "tag.1"
+      },
+      {
+        "source": "payload",
+        "name": "single"
+      }
+    ],
+    "trigger-rule":
+    {
+      "match":
+      {
+        "type": "value",
+        "value": "a",
+        "parameter":
+        {
+          "source": "payload",
+          "name": "tag.0"
+        }
+      }
+    }
+  },
+  {
+    "id": "repeated-signature",
+    "execute-command": "{{ .Hookecho }}",
+    "command-working-directory": "/",
+    "http-methods": ["POST"],
+    "include-command-output-in-response": true,
+    "trigger-rule":
+    {
+      "match":
+      {
+        "type": "payload-hmac-sha1",
+        "secret": "mysecret",
+        "parameter":
+        {
+          "source": "header",
+          "name": "X-Hub-Signature"
+        }
+      }
+    }
   }
 ]
