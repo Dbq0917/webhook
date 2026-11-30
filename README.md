@@ -101,6 +101,19 @@ All files are ignored unless they match one of the following criteria:
 
 In either case, the given file part will be parsed as JSON and added to the `payload` map.
 
+File parts larger than `-max-multipart-mem` are spooled to temporary files in
+the OS temp directory. These files are removed automatically as soon as the
+request finishes, regardless of whether the hook rules match or the command
+succeeds. The complete, raw multipart body is still available to signature
+checks (such as `payload-hmac-sha256`) and the `raw-request-body` source.
+
+## Request body size limit
+Incoming request bodies are capped by the `-max-body-size` flag, which
+defaults to 16 MiB. A request whose body exceeds the limit is rejected with
+HTTP 413 before the body is read or parsed, which bounds memory usage and
+prevents oversized multipart uploads from filling up the temp directory. Set
+`-max-body-size 0` to disable the limit.
+
 ## Templates
 [webhook][w] can parse the hooks configuration file as a Go template when given the `-template` [CLI parameter](docs/Webhook-Parameters.md). See the [Templates page](docs/Templates.md) for more details on template usage.
 

@@ -23,6 +23,8 @@ Usage of webhook:
         list available TLS cipher suites
   -logfile string
         send log output to a file; implicitly enables verbose logging
+  -max-body-size int
+        maximum request body size in bytes; requests with a larger body are rejected with HTTP 413 before parsing; set to 0 to disable the limit (default 16777216)
   -max-multipart-mem int
         maximum memory in bytes for parsing multipart form data before disk caching (default 1048576)
   -nopanic

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/ioutil"
 	"log"
 	"net"
@@ -48,6 +51,7 @@ var (
 	useXRequestID      = flag.Bool("x-request-id", false, "use X-Request-Id header, if present, as request ID")
 	xRequestIDLimit    = flag.Int("x-request-id-limit", 0, "truncate X-Request-Id header to limit; default no limit")
 	maxMultipartMem    = flag.Int64("max-multipart-mem", 1<<20, "maximum memory in bytes for parsing multipart form data before disk caching")
+	maxBodySize        = flag.Int64("max-body-size", 16<<20, "maximum request body size in bytes; requests with a larger body are rejected with HTTP 413 before parsing; set to 0 to disable the limit")
 	httpMethods        = flag.String("http-methods", "", `set default allowed HTTP methods (ie. "POST"); separate methods with comma`)
 	pidPath            = flag.String("pidfile", "", "create PID file at the given path")
 
@@ -321,6 +325,20 @@ func hookHandler(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("[%s] incoming HTTP %s request from %s\n", req.ID, r.Method, r.RemoteAddr)
 
+	// Cap the request body before anything reads it so an oversized body can
+	// never drive unbounded memory growth or fill up the temp directory. A
+	// limit of 0 disables the check.
+	if *maxBodySize > 0 {
+		// Reject early, without reading or parsing anything, when the client
+		// declares a body larger than the configured limit.
+		if r.ContentLength > *maxBodySize {
+			rejectRequestBodyTooLarge(w, req.ID)
+			return
+		}
+
+		r.Body = http.MaxBytesReader(w, r.Body, *maxBodySize)
+	}
+
 	// TODO: rename this to avoid confusion with Request.ID
 	id := mux.Vars(r)["id"]
 
@@ -378,11 +396,28 @@ func hookHandler(w http.ResponseWriter, r *http.Request) {
 
 	isMultipart := strings.HasPrefix(req.ContentType, "multipart/form-data;")
 
+	var rawBody *bytes.Buffer
+
 	if !isMultipart {
-		req.Body, err = ioutil.ReadAll(r.Body)
+		req.Body, err = io.ReadAll(r.Body)
 		if err != nil {
+			if isRequestBodyTooLarge(err) {
+				rejectRequestBodyTooLarge(w, req.ID)
+				return
+			}
 			log.Printf("[%s] error reading the request body: %+v\n", req.ID, err)
 		}
+	} else {
+		// Capture the raw multipart body so signature checks and the
+		// raw-request-body source keep working. The captured size is bounded
+		// by the MaxBytesReader above.
+		rawBody = &bytes.Buffer{}
+		r.Body = &teeReadCloser{reader: io.TeeReader(r.Body, rawBody), closer: r.Body}
+		defer func() {
+			// Keep the captured bytes available on the request even if the
+			// handler returns before the multipart branch runs.
+			req.Body = rawBody.Bytes()
+		}()
 	}
 
 	req.ParseHeaders(r.Header)
@@ -410,12 +445,30 @@ func hookHandler(w http.ResponseWriter, r *http.Request) {
 	case isMultipart:
 		err = r.ParseMultipartForm(*maxMultipartMem)
 		if err != nil {
+			if isRequestBodyTooLarge(err) {
+				rejectRequestBodyTooLarge(w, req.ID)
+				return
+			}
 			msg := fmt.Sprintf("[%s] error parsing multipart form: %+v\n", req.ID, err)
 			log.Println(msg)
 			w.WriteHeader(http.StatusInternalServerError)
 			fmt.Fprint(w, "Error occurred while parsing multipart form.")
 			return
 		}
+
+		// ParseMultipartForm spills file parts into temp files that are only
+		// removed by RemoveAll. Make sure they never outlive the request, no
+		// matter which path (rule mismatch, command failure, early return) the
+		// handler takes afterwards.
+		defer func() {
+			if err := r.MultipartForm.RemoveAll(); err != nil {
+				log.Printf("[%s] error cleaning up multipart form temp files: %+v\n", req.ID, err)
+			}
+		}()
+
+		// The whole body has now flowed through the tee reader; expose the raw
+		// bytes before trigger rules evaluate signature checks.
+		req.Body = rawBody.Bytes()
 
 		for k, v := range r.MultipartForm.Value {
 			log.Printf("[%s] found multipart form value %q", req.ID, k)
@@ -662,6 +715,37 @@ func writeHttpResponseCode(w http.ResponseWriter, rid, hookId string, responseCo
 	} else {
 		log.Printf("[%s] %s got matched, but the configured return code %d is unknown - defaulting to 200\n", rid, hookId, responseCode)
 	}
+}
+
+// teeReadCloser wraps a TeeReader while preserving the Close method of the
+// underlying request body so the connection can be released.
+type teeReadCloser struct {
+	reader io.Reader
+	closer io.Closer
+}
+
+func (t *teeReadCloser) Read(p []byte) (int, error) {
+	return t.reader.Read(p)
+}
+
+func (t *teeReadCloser) Close() error {
+	return t.closer.Close()
+}
+
+// isRequestBodyTooLarge reports whether err is the body-size error produced
+// by http.MaxBytesReader, including errors wrapped by the multipart parser.
+func isRequestBodyTooLarge(err error) bool {
+	var maxBytesErr *http.MaxBytesError
+	return errors.As(err, &maxBytesErr)
+}
+
+// rejectRequestBodyTooLarge responds with HTTP 413 and asks the client to
+// close the connection, since the body may still contain unread bytes.
+func rejectRequestBodyTooLarge(w http.ResponseWriter, rid string) {
+	log.Printf("[%s] request body exceeds the configured maximum size of %d bytes\n", rid, *maxBodySize)
+	w.Header().Set("Connection", "close")
+	w.WriteHeader(http.StatusRequestEntityTooLarge)
+	fmt.Fprint(w, "Request body too large.")
 }
 
 func reloadHooks(hooksFilePath string) {
